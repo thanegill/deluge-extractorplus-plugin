@@ -14,7 +14,6 @@
 from __future__ import unicode_literals
 
 import datetime
-import errno
 import logging
 import ntpath
 import os
@@ -43,16 +42,25 @@ DEFAULT_PREFS = {'extract_path': '',
                  'extract_in_place': False,
                  'extract_selected_folder': False,
                  'extract_torrent_root': True,
-                 'use_temp_dir': False,
-                 'temp_dir': '',
                  'append_matched_label': False,
                  'append_archive_name': False,
                  'label_filter': '',
                  'auto_cleanup': False,
                  'cleanup_time': 2,
                  'max_extract_threads': 2,
-                 'extracted': []
+                 'extracted': [],
+                 'work_dirs': []
                  }
+
+# Each archive is unpacked in a directory of its own, named
+# .extractorplus-<torrent id>-<random>, inside its destination. The config's
+# work_dirs lists the ones on disk, so a restart can delete what a killed daemon
+# left behind; ACTIVE_WORK_DIRS holds the ones in use by this process.
+WORK_DIR_PREFIX = '.extractorplus-'
+ACTIVE_WORK_DIRS = set()
+
+# These report warnings, with everything unpacked, as exit code 1.
+WARNING_EXIT_COMMANDS = ('unzip', '7zr')
 
 EXTRACTED_FILES = {}
 EXTRACT_COMMANDS = {}
@@ -145,6 +153,7 @@ class Core(CorePluginBase):
             self.config['extract_path'] = deluge.configmanager.ConfigManager(
                 'core.conf'
             )['download_location']
+        self.remove_stale_work_dirs()
         self.check_thread = RepeatedTimer(30, self.check_cleanup)
         if self.config['auto_cleanup']:
             log.info("Starting check thread...")
@@ -362,8 +371,18 @@ class Core(CorePluginBase):
     """
 
     def process_files(self, files: list, t_status: object, torrent_id: str, torrent_name: str) -> object:
-        extract_objects = []
         torrent = component.get('TorrentManager').torrents[torrent_id]
+        try:
+            self.extract_files(files, t_status, torrent_id)
+        except Exception as e:
+            log.error(f"Extract Exception: {e}")
+        finally:
+            torrent.is_finished = True
+            torrent.update_state()
+        log.info("Processing complete for torrent: %s" % torrent_name)
+
+    def extract_files(self, files: list, t_status: object, torrent_id: str):
+        extract_objects = []
         file: ExtractObject
         for file in files:
             full_command = None
@@ -384,7 +403,6 @@ class Core(CorePluginBase):
             extract_objects.append(file)
 
         if len(extract_objects) > 0:
-            use_temp = self.config["use_temp_dir"]
             futures = []
             
             # Submit extraction tasks to the thread pool
@@ -393,145 +411,164 @@ class Core(CorePluginBase):
             
             # Wait for all extractions to complete
             for future in futures:
-                future.result()  # This will block until the extraction is complete
-                
-            if use_temp:
-                # Use the specified temp directory if available, otherwise use system temp
-                if self.config["temp_dir"] and os.path.isdir(self.config["temp_dir"]):
-                    temp_base = Path(self.config["temp_dir"])
-                else:
-                    temp_base = Path(tempfile.gettempdir())
-                ex_dir = temp_base.joinpath(str(torrent_id))
-                if os.path.exists(ex_dir):
-                    try:
-                        os.rmdir(ex_dir)
-                    except OSError as e:
-                        log.warning(f"Could not remove temp directory: {e}")
-        torrent.is_finished = True
-        torrent.update_state()
-        log.info("Processing complete for torrent: %s" % torrent_name)
+                error = future.exception()  # This will block until the extraction is complete
+                if error is not None:
+                    log.error(f"Extract Exception: {error}")
 
     def do_extract(self, to_extract, torrent_id):
         """
+        Unpack one archive in a work directory, then move the result into its destination.
+
         :param torrent_id:
         :type to_extract: ExtractObject
         """
-        # Get the absolute path of the configured destination
         destination = str(to_extract.destination)
-        log.info(f"Extracting to final destination: {destination}")
-        
-        # Handle temporary directory for extraction
-        use_temp = self.config["use_temp_dir"]
-        if use_temp:
-            # Use the specified temp directory if available, otherwise use system temp
-            if self.config["temp_dir"] and os.path.isdir(self.config["temp_dir"]):
-                temp_base = Path(self.config["temp_dir"])
-            else:
-                temp_base = Path(tempfile.gettempdir())
-            ex_dir = temp_base.joinpath(str(torrent_id))
-            log.info(f"Using temporary extraction directory: {ex_dir}")
-        else:
-            # If not using temp dir, extract directly to the configured destination
-            ex_dir = Path(destination)
-            log.info(f"Extracting directly to destination: {ex_dir}")
-            
-        # Make sure the extraction directory exists
+        work_dir = None
         try:
-            if not os.path.exists(ex_dir):
-                log.info(f"Creating extraction directory: {ex_dir}")
-                os.makedirs(ex_dir)
-            elif not os.path.isdir(ex_dir):
-                log.error(f"Extraction path exists but is not a directory: {ex_dir}")
-                return
-        except Exception as e:
-            log.error(f"Failed to create extraction directory: {e}")
-            return
-            
-        # Store existing files to detect new ones for cleanup tracking
-        try:
-            existing_files = os.listdir(ex_dir)
-        except Exception as e:
-            log.error(f"Failed to list directory contents: {e}")
-            existing_files = []
-            
-        # Prepare extraction command
-        try:
-            commands = to_extract.command1
-            commands.append(to_extract.path)
-            if to_extract.command2 is None:
-                log.info('Extracting with command: "%s" to "%s"' % (" ".join(commands), str(ex_dir.name)))
-                ps = subprocess.Popen(to_extract.command1, cwd=ex_dir, stdout=subprocess.PIPE)
-                ps.wait()
-                log.info("Extraction complete.")
-            else:
-                log.info("Extracting with commands: '%s' and '%s'" % (" ".join(commands), to_extract.command2))
-                ps = subprocess.Popen(to_extract.command1, cwd=ex_dir, stdout=subprocess.PIPE)
-                _ = subprocess.check_output(to_extract.command2, cwd=ex_dir, stdin=ps.stdout)
-                ps.wait()
-            if ps.returncode != 0:
-                log.error(
-                    'Extract failed for %s with code %s' % (ex_dir, ps.returncode)
-                )
-            else:
-                now = datetime.datetime.now().timestamp()
-                
-                # For all extraction methods, use temp filenames for final files
-                # to avoid issues with other programs accessing incomplete files
-                if use_temp:
-                    # If using temp dir, move files from temp to destination
-                    log.debug("Moving files from temp directory to final destination...")
-                    try:
-                        allfiles = os.listdir(ex_dir)
-                        try:
-                            if not (os.path.exists(destination) and os.path.isdir(destination)):
-                                log.info(f"Creating final destination directory: {destination}")
-                                os.makedirs(destination)
-                        except OSError as ex:
-                            if not (ex.errno == errno.EEXIST and os.path.isdir(destination)):
-                                log.error(f"Error creating destination folder: {ex}")
-                                return
-                        
-                        log.info(f"Moving files from temp {ex_dir} to final destination {destination}")
-                        extracted = self.config['extracted']
-                        for f in allfiles:
-                            src = ex_dir.joinpath(f)
-                            dest = Path(destination).joinpath(f)
-                            temp_dest = f"{dest}.extplus"
-                            log.info(f"Moving {src} to {dest} (via temp {temp_dest})")
-                            try:
-                                shutil.move(str(src), temp_dest)
-                                log.info(f"Renaming {temp_dest} to {dest}")
-                                shutil.move(temp_dest, str(dest))
-                                os.utime(str(dest), (now, now))
-                                extracted.append(str(dest))
-                            except Exception as move_error:
-                                log.error(f"Failed to move/rename file: {move_error}")
-                                # If rename failed but temp file exists, try to recover
-                                if os.path.exists(temp_dest):
-                                    try:
-                                        shutil.move(temp_dest, str(dest))
-                                        log.info(f"Recovered from rename failure for {temp_dest}")
-                                        os.utime(str(dest), (now, now))
-                                        extracted.append(str(dest))
-                                    except Exception as recovery_error:
-                                        log.error(f"Recovery attempt failed: {recovery_error}")
-                        self.config['extracted'] = extracted
-                        self.config.save()
-                    except OSError as e:
-                        log.error(f"Error: {ex_dir} : {e}")
-                else:
-                    # Simply track the new files created by extraction
-                    extracted = self.config['extracted']
-                    new_files = os.listdir(ex_dir)
-                    for new_file in new_files:
-                        if new_file not in existing_files:
-                            dest = Path(ex_dir).joinpath(new_file)
-                            os.utime(dest, (now, now))
-                            extracted.append(str(dest))
-                    self.config['extracted'] = extracted
+            os.makedirs(destination, exist_ok=True)
+            work_dir = self.create_work_dir(destination, torrent_id)
+            if self.run_extract_commands(to_extract, work_dir):
+                self.make_directories_writable(work_dir)
+                with self.extract_lock:
+                    moved = self.move_contents(work_dir, destination, self.torrent_inodes(torrent_id))
+                    now = datetime.datetime.now().timestamp()
+                    for path in moved:
+                        # Not every platform can set a symlink's own times.
+                        os.utime(path, (now, now), follow_symlinks=os.utime not in os.supports_follow_symlinks)
+                    self.config['extracted'] = self.config['extracted'] + [p for p in moved if self.is_encodable(p)]
                     self.config.save()
+                if any(names for _, _, names in os.walk(work_dir)):
+                    log.warning(f"Extracted {to_extract.path} to {destination} only in part")
+                else:
+                    log.info(f"Extracted {to_extract.path} to {destination}")
         except Exception as e:
             log.error(f"Extract Exception: {e}")
+        finally:
+            if work_dir is not None:
+                self.remove_work_dir(work_dir)
+
+    @staticmethod
+    def run_extract_commands(to_extract, work_dir):
+        """Run the archive's extract commands in work_dir and return whether they succeeded."""
+        command = to_extract.command1 + [to_extract.path]
+        log.info(f"Extracting with command: {command} in {work_dir}")
+        ps = subprocess.Popen(command, cwd=work_dir, stdout=subprocess.PIPE)
+        if to_extract.command2 is not None:
+            subprocess.check_output(to_extract.command2, cwd=work_dir, stdin=ps.stdout)
+        ps.wait()
+        if ps.returncode == 1 and command[0] in WARNING_EXIT_COMMANDS:
+            log.warning(f"{command[0]} reported warnings for {to_extract.path}")
+            return True
+        if ps.returncode != 0:
+            log.error(f"Extract failed for {to_extract.path} with code {ps.returncode}")
+        return ps.returncode == 0
+
+    @staticmethod
+    def torrent_inodes(torrent_id):
+        """Identify the torrent's own files on disk, or return None if it was removed."""
+        torrent = component.get('TorrentManager').torrents.get(torrent_id)
+        if torrent is None:
+            return None
+        location = torrent.get_status(['download_location'])['download_location']
+        inodes = set()
+        for file in torrent.get_files():
+            try:
+                info = os.stat(os.path.join(location, file['path']))
+            except OSError:
+                continue
+            inodes.add((info.st_dev, info.st_ino))
+        return inodes
+
+    def move_contents(self, source, destination, torrent_inodes):
+        """
+        Rename everything in source into destination, merging into directories that exist there.
+
+        A file of the torrent itself is never replaced, and if the torrent was
+        removed, nothing is. What cannot be moved stays in source. Returns the
+        paths that are new in destination.
+        """
+        moved = []
+        for name in os.listdir(source):
+            src = os.path.join(source, name)
+            dest = os.path.join(destination, name)
+            exists = os.path.lexists(dest)
+            if self.is_real_dir(src) and self.is_real_dir(dest):
+                moved += self.move_contents(src, dest, torrent_inodes)
+                continue
+            try:
+                if exists:
+                    info = os.lstat(dest)
+                    if torrent_inodes is None or (info.st_dev, info.st_ino) in torrent_inodes:
+                        log.warning(f"Not replacing {dest}: it may belong to the torrent")
+                        continue
+                os.replace(src, dest)
+            except OSError as e:
+                log.error(f"Failed to move {src} to {dest}: {e}")
+                continue
+            if not exists:
+                moved.append(dest)
+        return moved
+
+    @staticmethod
+    def is_real_dir(path):
+        return os.path.isdir(path) and not os.path.islink(path)
+
+    @staticmethod
+    def is_encodable(path):
+        """Whether the config can store path: one that is not valid UTF-8 makes every later save fail."""
+        try:
+            path.encode('utf8')
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    def make_directories_writable(self, work_dir):
+        """Let the owner rename and delete everything in work_dir, whatever modes the archive set."""
+        if not self.is_real_dir(work_dir):
+            return
+        self.add_owner_access(work_dir)
+        for root, names, _ in os.walk(work_dir):
+            for name in names:
+                path = os.path.join(root, name)
+                if not os.path.islink(path):
+                    self.add_owner_access(path)
+
+    @staticmethod
+    def add_owner_access(directory):
+        mode = os.stat(directory).st_mode
+        if mode & 0o700 != 0o700:
+            # Only the permission bits: systemd's RestrictSUIDSGID refuses setgid.
+            os.chmod(directory, (mode & 0o777) | 0o700)
+
+    def create_work_dir(self, destination, torrent_id):
+        with self.extract_lock:
+            work_dir = tempfile.mkdtemp(prefix=f"{WORK_DIR_PREFIX}{torrent_id}-", dir=destination)
+            ACTIVE_WORK_DIRS.add(work_dir)
+            if self.is_encodable(work_dir):
+                self.config['work_dirs'] = self.config['work_dirs'] + [work_dir]
+                self.config.save()
+        return work_dir
+
+    def remove_work_dir(self, work_dir):
+        with self.extract_lock:
+            try:
+                self.make_directories_writable(work_dir)
+            except OSError as e:
+                log.warning(f"Failed to make {work_dir} writable: {e}")
+            shutil.rmtree(work_dir, ignore_errors=True)
+            ACTIVE_WORK_DIRS.discard(work_dir)
+            # One that could not be deleted stays listed for the next start.
+            if not os.path.lexists(work_dir):
+                self.config['work_dirs'] = [d for d in self.config['work_dirs'] if d != work_dir]
+                self.config.save()
+
+    def remove_stale_work_dirs(self):
+        """Delete the work directories that an earlier, killed daemon left behind."""
+        for work_dir in list(self.config['work_dirs']):
+            if work_dir in ACTIVE_WORK_DIRS or not os.path.basename(work_dir).startswith(WORK_DIR_PREFIX):
+                continue
+            log.info(f"Deleting {work_dir}, left by an interrupted extraction")
+            self.remove_work_dir(work_dir)
 
     @staticmethod
     def get_labels(torrent_id):

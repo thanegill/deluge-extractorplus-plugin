@@ -33,13 +33,10 @@ When enabled, a directory will be created in the extraction destination named af
 When enabled, extracted files will automatically be deleted after a specified period of time. Useful for cases
 where you only need the extracted files to exist long enough to be copied by other applications.
 
-#### (New) Temp directory support:
-If a download is being monitored by other software, issues can often arise when extraction begins and the "other"
-software tries to copy the extracted file(s) before extraction is complete. By extracting to a temporary directory and
-then moving the completed file, these issues can be avoided. This can be disabled in settings.
-
-#### (New) Custom Temp Directory:
-You can now specify a custom temporary directory for extraction instead of using the system default. This is useful for ensuring extractions happen on the same filesystem as your final destination to make moves faster.
+#### Safe extraction:
+Each archive is extracted in a hidden folder of its own (`.extractorplus-...`) inside the destination, and its files are
+moved out only once it has been extracted completely. Other software never sees a half-written file under its final name.
+A failed extraction leaves nothing behind.
 
 #### (New) Limit Concurrent Extractions:
 Control how many extraction processes can run simultaneously to prevent system overload. Default is 2 concurrent extractions.

@@ -119,39 +119,6 @@ Deluge.ux.preferences.ExtractorPlusPage = Ext.extend(Ext.Panel, {
             },
         });
 
-        // Add "Use Temp Directory" checkbox
-        this.useTemp = this.behaviorSet.add({
-            xtype: 'checkbox',
-            name: "use_temp_dir",
-            fieldLabel: _('Use Temporary Directory'),
-            labelSeparator: '',
-            boxLabel: _('Extract to a temporary directory first (slower, use only if needed)'),
-            listeners: {
-                render: function (c) {
-                    Ext.QuickTips.register({
-                        target: c,
-                        text: 'Use only if other programs try to access files before extraction is complete. This is significantly slower since it requires copying files twice.'
-                    });
-                }
-            }
-        });
-        
-        // Add temp directory field in a separate container
-        this.tempDirContainer = this.behaviorSet.add({
-            xtype: 'container',
-            layout: 'form',
-            hideLabel: true,
-            style: 'margin-left: 25px; margin-bottom: 5px;'
-        });
-        
-        this.tempDir = this.tempDirContainer.add({
-            xtype: 'textfield',
-            name: 'temp_dir',
-            fieldLabel: _('Temp Directory'),
-            labelSeparator: '',
-            width: 300
-        });
-        
         // Add max threads field
         this.maxThreadsContainer = this.behaviorSet.add({
             xtype: 'container',
@@ -169,12 +136,6 @@ Deluge.ux.preferences.ExtractorPlusPage = Ext.extend(Ext.Panel, {
             value: 2,
             width: 100
         });
-
-        // Link the temp directory field to be enabled only when useTemp is checked
-        this.useTemp.on('check', function(checkbox, checked) {
-            this.tempDir.setDisabled(!checked);
-            this.tempDirContainer.setVisible(checked);
-        }, this);
 
         this.appendArchive = this.behaviorSet.add({
             xtype: 'checkbox',
@@ -372,8 +333,6 @@ Deluge.ux.preferences.ExtractorPlusPage = Ext.extend(Ext.Panel, {
         
         // Set the rest of the config options
         config['label_filter'] = this.labelFilter.getValue();
-        config['use_temp_dir'] = this.useTemp.getValue();
-        config['temp_dir'] = this.tempDir.getValue();
         config['append_matched_label'] = this.appendLabel.getValue();
         config['append_archive_name'] = this.appendArchive.getValue();
         config['auto_cleanup'] = this.autoCleanup.getValue();
@@ -432,10 +391,6 @@ Deluge.ux.preferences.ExtractorPlusPage = Ext.extend(Ext.Panel, {
                 // Set all other fields
                 this.showCleanupTime(config['auto_cleanup']);
                 this.labelFilter.setValue(config['label_filter']);
-                this.useTemp.setValue(config['use_temp_dir']);
-                this.tempDir.setValue(config['temp_dir'] || '');
-                this.tempDir.setDisabled(!config['use_temp_dir']);
-                this.tempDirContainer.setVisible(config['use_temp_dir']);
                 this.appendLabel.setValue(config['append_matched_label']);
                 this.appendArchive.setValue(config['append_archive_name']);
                 this.autoCleanup.setValue(config['auto_cleanup']);

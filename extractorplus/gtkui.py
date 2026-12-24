@@ -48,8 +48,6 @@ class GtkUI(Gtk3PluginBase):
         extract_torrent_root = self.builder.get_object("extract_torrent_root")
         auto_cleanup = self.builder.get_object("auto_cleanup")
         auto_cleanup_time = self.builder.get_object("auto_cleanup_time")
-        use_temp_dir = self.builder.get_object("use_temp_dir")
-        temp_dir = self.builder.get_object("temp_dir")
         
         # Connect signals
         use_target_dir.connect("clicked", lambda x: self.on_target_change(True))
@@ -57,7 +55,6 @@ class GtkUI(Gtk3PluginBase):
         extract_torrent_root.connect("clicked", lambda x: self.on_target_change(False))
         auto_cleanup.connect("toggled", lambda x: self.on_auto_clean_change(auto_cleanup.get_active()))
         auto_cleanup.connect("toggled", self.on_auto_clean_changed)
-        use_temp_dir.connect("toggled", lambda x: self.on_temp_dir_change(use_temp_dir.get_active()))
         
         # Register the force extract menu item
         self.add_context_menu()
@@ -126,8 +123,6 @@ class GtkUI(Gtk3PluginBase):
             'extract_in_place': self.builder.get_object("extract_in_place").get_active(),
             'extract_torrent_root': self.builder.get_object("extract_torrent_root").get_active(),
             'label_filter': self.builder.get_object("label_filter").get_text(),
-            'use_temp_dir': self.builder.get_object("use_temp_dir").get_active(),
-            'temp_dir': self.builder.get_object("temp_dir").get_text(),
             'append_matched_label': self.builder.get_object("append_matched_label").get_active(),
             'cleanup_time': cleanup_time,
             'auto_cleanup': self.builder.get_object("auto_cleanup").get_active(),
@@ -148,10 +143,6 @@ class GtkUI(Gtk3PluginBase):
                 self.builder.get_object('folderchooser_path').hide()
                 self.builder.get_object('extract_path').show()
 
-            # Setup temp directory field
-            self.builder.get_object('temp_dir').set_text(config.get('temp_dir', ''))
-            self.builder.get_object('temp_dir').set_sensitive(config.get('use_temp_dir', True))
-            
             # Setup max threads field
             self.builder.get_object('max_extract_threads').set_text(str(config.get('max_extract_threads', 2)))
             
@@ -174,7 +165,6 @@ class GtkUI(Gtk3PluginBase):
                 config['extract_in_place']
             )
             self.builder.get_object('label_filter').set_text(config['label_filter'])
-            self.builder.get_object('use_temp_dir').set_active(config['use_temp_dir'])
             self.builder.get_object('append_matched_label').set_active(config['append_matched_label'])
 
         client.extractorplus.get_config().addCallback(on_get_config)
@@ -199,10 +189,6 @@ class GtkUI(Gtk3PluginBase):
             self.builder.get_object('cleanup_time_box').show()
         else:
             self.builder.get_object('cleanup_time_box').hide()
-
-    def on_temp_dir_change(self, is_active):
-        """Enable or disable the temp directory field based on the checkbox"""
-        self.builder.get_object('temp_dir').set_sensitive(is_active)
 
     def add_context_menu(self):
         """Add the 'Force Extract' context menu item to the torrent menu"""
