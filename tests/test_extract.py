@@ -388,3 +388,15 @@ def test_torrent_is_finished_only_after_its_last_archive(
     monkeypatch.setattr(core, "do_extract", do_extract)
     process(core, torrents[TORRENT_ID], "broken.tar", "slow.tar")
     assert finished == [False]
+
+
+def test_a_command_that_prints_a_lot_does_not_hang(make_core, destination):
+    extraction = threading.Thread(
+        target=extract,
+        args=(make_core(), destination, "head -c 1000000 /dev/zero; printf done > film"),
+        daemon=True,
+    )
+    extraction.start()
+    extraction.join(30)
+    assert not extraction.is_alive()
+    assert contents(destination) == {"film": "done"}

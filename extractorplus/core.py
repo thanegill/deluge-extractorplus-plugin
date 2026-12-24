@@ -452,7 +452,9 @@ class Core(CorePluginBase):
         """Run the archive's extract commands in work_dir and return whether they succeeded."""
         command = to_extract.command1 + [to_extract.path]
         log.info(f"Extracting with command: {command} in {work_dir}")
-        ps = subprocess.Popen(command, cwd=work_dir, stdout=subprocess.PIPE)
+        # A pipe nobody reads blocks the command once it is full.
+        stdout = subprocess.DEVNULL if to_extract.command2 is None else subprocess.PIPE
+        ps = subprocess.Popen(command, cwd=work_dir, stdout=stdout)
         if to_extract.command2 is not None:
             subprocess.check_output(to_extract.command2, cwd=work_dir, stdin=ps.stdout)
         ps.wait()
