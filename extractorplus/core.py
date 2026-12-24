@@ -104,8 +104,8 @@ else:
         '.tbz': ['tar', '-xjf'],
         '.tar.lzma': ['tar', '--lzma', '-xf'],
         '.tlz': ['tar', '--lzma', '-xf'],
-        '.tar.xz': ['tar', '-Jf'],
-        '.txz': ['tar', '--xJf'],
+        '.tar.xz': ['tar', '-xJf'],
+        '.txz': ['tar', '-xJf'],
         '.7z': ['7zr', 'x']
     }
     # Test command exists and if not, remove.

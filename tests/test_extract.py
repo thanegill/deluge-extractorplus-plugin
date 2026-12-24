@@ -314,8 +314,8 @@ def test_symlink_target_keeps_its_timestamp(make_core, tmp_path, destination):
     ]
 
 
-def tar(path, name):
-    with tarfile.open(path, "w") as archive:
+def tar(path, name, mode="w"):
+    with tarfile.open(path, mode) as archive:
         member = tarfile.TarInfo(name)
         member.size = 3
         archive.addfile(member, io.BytesIO(b"new"))
@@ -400,3 +400,11 @@ def test_a_command_that_prints_a_lot_does_not_hang(make_core, destination):
     extraction.join(30)
     assert not extraction.is_alive()
     assert contents(destination) == {"film": "done"}
+
+
+@pytest.mark.parametrize("archive", ["a.tar.xz", "a.txz"])
+def test_xz_compressed_tar_is_extracted(make_core, torrents, destination, archive):
+    destination.mkdir()
+    tar(destination / archive, "film", "w:xz")
+    process(make_core(), torrents[TORRENT_ID], archive)
+    assert (destination / "film").read_text() == "new"
